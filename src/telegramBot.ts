@@ -18,7 +18,31 @@ import { HELP_TEXT, helpKeyboard, BOT_COMMANDS } from './lib/onboarding.js';
 checkDbConnection();
 
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN!;
-export const bot = new TelegramBot(TOKEN, { polling: true });
+export const bot = new TelegramBot(TOKEN, { polling: false });
+
+// Опрос запускаем только после снятия вебхука: если у бота остался вебхук,
+// getUpdates получает 409 и входящие сообщения не приходят (а рассылки по крону работают).
+bot.deleteWebHook()
+  .catch(e => console.error('deleteWebHook error:', e?.message))
+  .finally(() => {
+    bot.startPolling().catch(e => console.error('startPolling error:', e?.message));
+    console.log('📡 Telegram polling started');
+  });
+
+// Ошибки опроса раньше молча терялись. 409 = этот токен уже опрашивает другой процесс.
+let lastPollingErrorLog = 0;
+bot.on('polling_error', (e: any) => {
+  const now = Date.now();
+  if (now - lastPollingErrorLog < 60_000) return; // не чаще раза в минуту
+  lastPollingErrorLog = now;
+
+  const code = e?.response?.body?.error_code;
+  if (code === 409) {
+    console.error('❌ Telegram 409 Conflict: этот токен уже опрашивает другой процесс (второй pm2, npm start или локальный запуск). Пока он работает, бот не получает сообщения.');
+  } else {
+    console.error('❌ Telegram polling error:', e?.code, e?.response?.body?.description || e?.message);
+  }
+});
 
 const TMP_DIR = path.resolve('./tmp');
 if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });

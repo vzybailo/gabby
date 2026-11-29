@@ -8,7 +8,8 @@ import { checkAudioLimit } from '../services/billingService.js';
 import { getPaymentKeyboard } from '../lib/constants.js';
 import { helpSayInEnglish } from '../services/aiTools.js';
 import { generateSpeech } from '../services/ai.js';
-import { sessionStore } from '../lib/store.js';
+import { sessionStore, userState } from '../lib/store.js';
+import { handleLevelTest } from './levelTestHandler.js';
 import { escapeHtml } from '../utils/textUtils.js';
 
 /** Текст сообщения бота, на которое ответил пользователь (для голосовых — текст ответа из сохранённого анализа). */
@@ -81,6 +82,11 @@ export async function handleMessage(bot: TelegramBot, msg: TelegramBot.Message) 
 
     if (!userText || userText.trim().length < 2) {
       return bot.sendMessage(chatId, '👂 Couldn\'t hear you clearly. Try again!');
+    }
+
+    // Идёт тест уровня («Я не знаю, проверь меня») — это сообщение для оценки уровня
+    if (userState.get(chatId) === 'TESTING') {
+        return await handleLevelTest(bot, chatId, userText);
     }
 
     // Ученик не знает, как сказать по-английски — помогаем, а не отказываем
