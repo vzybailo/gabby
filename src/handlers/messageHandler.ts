@@ -60,6 +60,9 @@ export async function handleMessage(bot: TelegramBot, msg: TelegramBot.Message) 
     const user = await prisma.user.upsert({ 
       where: { id: chatId }, update: {}, create: { id: chatId } 
     });
+
+    // Заблокирован администратором (/ban) — не отвечаем и не тратим запросы к ИИ
+    if (user.isBanned) return;
     
     const streakResult = await updateStreak(chatId);
     const streakToShow = streakResult.shouldNotify ? streakResult.count : 0;

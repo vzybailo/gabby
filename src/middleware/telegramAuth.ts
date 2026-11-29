@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import type { Request, Response, NextFunction } from 'express';
+import type { Request, Response, NextFunction, RequestHandler } from 'express';
+import { prisma } from '../lib/prisma.js';
 
 declare global {
     namespace Express {
@@ -79,3 +80,17 @@ export function requireSelf(paramName = 'id') {
         next();
     };
 }
+
+/** Заблокированным администратором (/ban) пользователям мини-приложение не отвечает. */
+export async function rejectBanned(req: Request, res: Response, next: NextFunction) {
+    try {
+        const user = await prisma.user.findUnique({ where: { id: req.userId! }, select: { isBanned: true } });
+        if (user?.isBanned) return res.status(403).json({ error: 'Banned' });
+    } catch (e) {
+        console.error('Ban check failed:', e);
+    }
+    next();
+}
+
+/** Проверка подписи Telegram + блокировки — для всех эндпоинтов мини-приложения. */
+export const requireUser: RequestHandler[] = [requireTelegramAuth, rejectBanned as RequestHandler];

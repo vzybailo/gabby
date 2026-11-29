@@ -10,7 +10,7 @@ import userRouter from './routes/user.js';
 import { bot, triggerAction } from './telegramBot.js';
 import { calculateReview, normalizeQuality } from './services/srs.js';
 import tributeRouter from './routes/tribute.js';
-import { requireTelegramAuth, requireSelf } from './middleware/telegramAuth.js';
+import { requireUser, requireSelf } from './middleware/telegramAuth.js';
 import { aiLimiter, aiDailyLimiter, rateLimit } from './middleware/rateLimit.js';
 import { translateText, assessLevelText, generateTopic } from './services/aiTools.js';
 import { escapeHtml } from './utils/textUtils.js';
@@ -36,10 +36,10 @@ app.use(express.static(publicPath));
 app.use('/audio', express.static(path.resolve('audio')));
 
 // ---------- Всё ниже требует подписанный Telegram initData ----------
-app.use('/chat', requireTelegramAuth, aiLimiter, aiDailyLimiter, chatRouter);
+app.use('/chat', requireUser, aiLimiter, aiDailyLimiter, chatRouter);
 app.use('/api', transcribeRouter);
-app.use('/api/user', requireTelegramAuth, userRouter);
-app.use(['/api/settings', '/api/feedback', '/api/topic', '/api/vocabulary', '/api/bot-action', '/api/translate', '/api/assess-level'], requireTelegramAuth);
+app.use('/api/user', requireUser, userRouter);
+app.use(['/api/settings', '/api/feedback', '/api/topic', '/api/vocabulary', '/api/bot-action', '/api/translate', '/api/assess-level'], requireUser);
 
 const feedbackLimiter = rateLimit({ name: 'feedback', windowMs: 60 * 60_000, max: 5 });
 

@@ -13,6 +13,7 @@ import { handleStart } from './handlers/startHandler.js';
 import { initStreakReminder } from './cron/streakReminder.js';
 import { initLearningReminders } from './cron/learningReminders.js';
 import { HELP_TEXT, helpKeyboard, BOT_COMMANDS } from './lib/onboarding.js';
+import { handleAdminCommand, ADMIN_COMMANDS } from './handlers/adminHandler.js';
 
 
 checkDbConnection();
@@ -101,10 +102,21 @@ bot.onText(/^\/level\b/, (msg) => {
 // Меню команд в Telegram (кнопка «Меню» рядом с полем ввода)
 bot.setMyCommands(BOT_COMMANDS).catch(e => console.error('setMyCommands error:', e?.message));
 
+// Администраторам — расширенное меню с админ-командами (видно только в их чате)
+for (const adminId of (process.env.ADMIN_ID || '').split(',').map(s => s.trim()).filter(Boolean)) {
+  bot.setMyCommands([...BOT_COMMANDS, ...ADMIN_COMMANDS], { scope: { type: 'chat', chat_id: Number(adminId) } } as any)
+    .catch(e => console.error('setMyCommands (admin) error:', e?.message));
+}
+
 bot.on('message', (msg) => {
     if (msg.successful_payment) return;
-    
-    if (!msg.text?.startsWith('/')) handleMessage(bot, msg);
+
+    if (msg.text?.startsWith('/')) {
+        // Админ-команды (/stats, /user, /premium …) — только для ADMIN_ID
+        handleAdminCommand(bot, msg).catch(e => console.error('Admin command error:', e?.message));
+        return;
+    }
+    handleMessage(bot, msg);
 });
 
 bot.on('callback_query', (query) => handleCallback(bot, query));

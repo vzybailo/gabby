@@ -1,4 +1,5 @@
 import TelegramBot from 'node-telegram-bot-api';
+import { prisma } from '../lib/prisma.js';
 import { handleSetupCallback } from './callbacks/setupCallback.js';
 import { handleVocabularyCallback } from './callbacks/vocabularyCallback.js';
 import { handleAnalysisCallback } from './callbacks/analysisCallback.js';
@@ -9,6 +10,12 @@ export async function handleCallback(bot: TelegramBot, query: TelegramBot.Callba
   const action = query.data;
 
   if (!chatId || !messageId || !action) return;
+
+  const banned = await prisma.user.findUnique({ where: { id: chatId }, select: { isBanned: true } }).catch(() => null);
+  if (banned?.isBanned) {
+    await bot.answerCallbackQuery(query.id).catch(() => {});
+    return;
+  }
 
   try {
     if (action === 'noop') {

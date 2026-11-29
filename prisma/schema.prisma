@@ -33,6 +33,7 @@ model User {
   lastLevelSuggestAt      DateTime?
   learnerProfile          String?  @db.Text  // краткая «память» репетитора об ученике
   profileUpdatedAt        DateTime?
+  isBanned                Boolean  @default(false) // заблокирован администратором (/ban)
   transactions         Transaction[]
 }
 

@@ -37,6 +37,7 @@ export async function handleStart(bot: TelegramBot, msg: TelegramBot.Message) {
     } else if (user && user.username !== username) {
         user = await prisma.user.update({ where: { id: chatId }, data: { username } });
     }
+    if (user?.isBanned) return; // заблокирован администратором
   } catch (e: any) {
     // Подробности — в логах сервера (pm2 logs), пользователю — понятное сообщение
     console.error(`Start Handler DB Error for ${chatId}:`, e?.message || e);

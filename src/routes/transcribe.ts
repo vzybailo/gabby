@@ -1,6 +1,6 @@
 import express from 'express';
 import multer from 'multer';
-import { requireTelegramAuth } from '../middleware/telegramAuth.js';
+import { requireUser } from '../middleware/telegramAuth.js';
 import { aiLimiter, aiDailyLimiter } from '../middleware/rateLimit.js';
 import { checkAudioLimit } from '../services/billingService.js';
 import { transcribeAudio } from '../services/aiTools.js';
@@ -12,7 +12,7 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 }
 });
 
-router.post('/transcribe', requireTelegramAuth, aiLimiter, aiDailyLimiter, upload.single('audio'), async (req, res) => {
+router.post('/transcribe', ...requireUser, aiLimiter, aiDailyLimiter, upload.single('audio'), async (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ error: 'No audio file received' });
