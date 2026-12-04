@@ -12,6 +12,7 @@ import { handleCallback } from './handlers/callbackHandler.js';
 import { handleStart } from './handlers/startHandler.js'; 
 import { initStreakReminder } from './cron/streakReminder.js';
 import { initLearningReminders } from './cron/learningReminders.js';
+import { initBroadcastSender } from './cron/broadcastSender.js';
 import { HELP_TEXT, helpKeyboard, BOT_COMMANDS } from './lib/onboarding.js';
 import { handleAdminCommand, ADMIN_COMMANDS } from './handlers/adminHandler.js';
 
@@ -50,6 +51,7 @@ if (!fs.existsSync(TMP_DIR)) fs.mkdirSync(TMP_DIR, { recursive: true });
 
 initStreakReminder(bot);
 initLearningReminders(bot);
+initBroadcastSender(bot);
 
 export const LEVEL_KEYBOARD = {
   inline_keyboard: [

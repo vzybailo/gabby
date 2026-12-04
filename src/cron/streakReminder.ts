@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import TelegramBot from 'node-telegram-bot-api';
 import { prisma } from '../lib/prisma.js';
+import { markIfBotBlocked } from '../lib/botBlocked.js';
 
 function getDateString(date: Date, timezone: string): string {
     return new Intl.DateTimeFormat('en-CA', {
@@ -88,6 +89,8 @@ export function initStreakReminder(bot: TelegramBot) {
             if (!prisma.user) return;
 
             const users = await prisma.user.findMany({
+                // Не пишем заблокированным администратором и тем, кто заблокировал бота
+                where: { isBanned: false, botBlockedAt: null },
                 select: {
                     id: true,
                     timezone: true,
@@ -180,6 +183,7 @@ export function initStreakReminder(bot: TelegramBot) {
                     );
 
                 } catch (userError) {
+                    if (await markIfBotBlocked(userError, user.id)) continue;
                     console.error(
                         `❌ Error processing user ${user.id}:`,
                         userError

@@ -60,7 +60,7 @@ export async function handleMessage(bot: TelegramBot, msg: TelegramBot.Message) 
     // username держим актуальным: по нему администратор ищет пользователя (/user @name)
     const username = msg.from?.username || null;
     const user = await prisma.user.upsert({ 
-      where: { id: chatId }, update: { username }, create: { id: chatId, username } 
+      where: { id: chatId }, update: { username, botBlockedAt: null }, create: { id: chatId, username } 
     });
 
     // Заблокирован администратором (/ban) — не отвечаем и не тратим запросы к ИИ

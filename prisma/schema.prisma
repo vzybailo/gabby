@@ -34,6 +34,7 @@ model User {
   learnerProfile          String?  @db.Text  // краткая «память» репетитора об ученике
   profileUpdatedAt        DateTime?
   isBanned                Boolean  @default(false) // заблокирован администратором (/ban)
+  botBlockedAt            DateTime? // пользователь заблокировал бота — не пишем ему
   transactions         Transaction[]
 }
 
@@ -105,4 +106,25 @@ model Transaction {
   description     String?  
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
+}
+
+// Рассылки администратора (/broadcast)
+model Broadcast {
+  id          String    @id @default(cuid())
+  adminId     String
+  text        String    @db.Text
+  entities    Json?     // форматирование Telegram (жирный, ссылки…)
+  segment     String    @default("all") // all | inactive:N | free | premium
+  withAppButton Boolean @default(false)
+  scheduledAt DateTime
+  status      String    @default("DRAFT") // DRAFT | SCHEDULED | SENDING | DONE | CANCELLED
+  cursor      String?   // id последнего обработанного пользователя (для продолжения после рестарта)
+  total       Int       @default(0)
+  sent        Int       @default(0)
+  blocked     Int       @default(0)
+  failed      Int       @default(0)
+  createdAt   DateTime  @default(now())
+  finishedAt  DateTime?
+
+  @@index([status, scheduledAt])
 }

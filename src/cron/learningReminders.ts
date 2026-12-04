@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import TelegramBot from 'node-telegram-bot-api';
 import { prisma } from '../lib/prisma.js';
+import { markIfBotBlocked } from '../lib/botBlocked.js';
 import { sessionStore } from '../lib/store.js';
 import { buildErrorDigest } from '../services/aiTools.js';
 import { escapeHtml } from '../utils/textUtils.js';
@@ -137,7 +138,7 @@ export function initLearningReminders(bot: TelegramBot) {
 
         try {
             const users = await prisma.user.findMany({
-                where: { lastActivityAt: { gte: activeSince } },
+                where: { lastActivityAt: { gte: activeSince }, isBanned: false, botBlockedAt: null },
                 select: { id: true, timezone: true, level: true, lastReviewReminderAt: true, lastErrorDigestAt: true, lastLevelSuggestAt: true }
             });
 
@@ -160,6 +161,7 @@ export function initLearningReminders(bot: TelegramBot) {
                         await sendErrorDigest(bot, user.id, now);
                     }
                 } catch (e) {
+                    if (await markIfBotBlocked(e, user.id)) continue;
                     console.error(`❌ Learning reminder error for ${user.id}:`, e);
                 }
             }

@@ -3,6 +3,7 @@ import { prisma } from '../lib/prisma.js';
 import { handleSetupCallback } from './callbacks/setupCallback.js';
 import { handleVocabularyCallback } from './callbacks/vocabularyCallback.js';
 import { handleAnalysisCallback } from './callbacks/analysisCallback.js';
+import { handleBroadcastCallback } from './adminHandler.js';
 
 export async function handleCallback(bot: TelegramBot, query: TelegramBot.CallbackQuery) {
   const chatId = query.message?.chat.id.toString();
@@ -35,6 +36,10 @@ export async function handleCallback(bot: TelegramBot, query: TelegramBot.Callba
         action === 'show_help'
     ) {
         return await handleSetupCallback(bot, query, action, chatId, messageId);
+    }
+
+    if (action.startsWith('bc_')) {
+        return await handleBroadcastCallback(bot, query, action, chatId, messageId);
     }
 
     if (action.startsWith('add_word') || action.startsWith('save_vocab_')) {

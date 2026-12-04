@@ -3,6 +3,12 @@
 import TelegramBot from 'node-telegram-bot-api';
 import { prisma } from '../lib/prisma.js';
 import { escapeHtml } from '../utils/textUtils.js';
+import {
+    parseBroadcastOptions,
+    countRecipients,
+    describeSegment,
+    sendBroadcastMessage
+} from '../services/broadcastService.js';
 
 const ADMIN_IDS = (process.env.ADMIN_ID || '')
     .split(',')
@@ -21,6 +27,8 @@ export const ADMIN_COMMANDS: TelegramBot.BotCommand[] = [
     { command: 'revoke', description: 'Админ: снять Premium' },
     { command: 'ban', description: 'Админ: заблокировать' },
     { command: 'unban', description: 'Админ: разблокировать' },
+    { command: 'broadcast', description: 'Админ: рассылка' },
+    { command: 'broadcasts', description: 'Админ: список рассылок' },
     { command: 'admin', description: 'Админ: список команд' }
 ];
 
@@ -33,7 +41,15 @@ const ADMIN_HELP = `🛠 <b>Админ-команды</b>
 /premium &lt;id | @username&gt; &lt;дней&gt; — выдать или продлить Premium
 /revoke &lt;id | @username&gt; — снять Premium
 /ban &lt;id | @username&gt; — заблокировать (бот перестанет отвечать)
-/unban &lt;id | @username&gt; — разблокировать`;
+/unban &lt;id | @username&gt; — разблокировать
+
+📣 <b>Рассылка</b> — параметры в первой строке, текст со второй:
+<code>/broadcast [кому] [когда] [app]
+Текст сообщения</code>
+кому: all (по умолчанию), free, premium, inactive 7
+когда: сразу (по умолчанию), at 12:00, at 10.12 12:00, in 2h
+app — добавить кнопку «Открыть приложение»
+/broadcasts — последние рассылки, отмена запланированных`;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_PREMIUM_DAYS = 3650;
@@ -69,17 +85,40 @@ async function findUser(ref: string | undefined) {
 /**
  * Пользователь запускал бота, но записи в базе нет (например, /start упал при ошибке сервера).
  * Если Telegram знает этот чат по id — создаём запись, чтобы можно было выдать Premium.
+ * Возвращает пользователя или точную причину, почему его не нашли.
  */
-async function findOrCreateFromTelegram(bot: TelegramBot, ref: string | undefined) {
+async function findOrCreateFromTelegram(bot: TelegramBot, ref: string | undefined): Promise<{ user: any; reason?: string }> {
     const existing = await findUser(ref);
-    if (existing || !ref || !/^\d+$/.test(ref.trim())) return existing;
+    if (existing) return { user: existing };
+    if (!ref) return { user: null, reason: 'Не указан пользователь.' };
+
+    const clean = ref.trim().replace(/^https?:\/\/t\.me\//i, '');
+    if (!/^\d+$/.test(clean)) {
+        const name = escapeHtml(clean.replace(/^@/, ''));
+        return {
+            user: null,
+            reason: `@${name} нет в базе бота. По @username Telegram не даёт ботам искать людей, поэтому ищем только среди тех, кто писал боту.\n\n` +
+                `👉 Попросите пользователя отправить боту любое сообщение — после этого команда сработает. Или укажите его <b>числовой id</b>.`
+        };
+    }
 
     try {
-        const chat = await bot.getChat(ref.trim());
-        if (chat.type !== 'private') return null;
-        return await prisma.user.create({ data: { id: String(chat.id), username: chat.username || null } });
-    } catch {
-        return null; // такого чата нет или пользователь не запускал бота
+        const chat = await bot.getChat(clean);
+        if (chat.type !== 'private') return { user: null, reason: 'Этот id принадлежит группе или каналу, а не пользователю.' };
+        const user = await prisma.user.create({ data: { id: String(chat.id), username: chat.username || null } });
+        return { user };
+    } catch (e: any) {
+        const description = e?.response?.body?.description || e?.message || 'неизвестная ошибка';
+        console.error(`Admin lookup getChat(${clean}) failed:`, description);
+        return {
+            user: null,
+            reason: `Telegram не знает пользователя с id <code>${clean}</code> у этого бота (ответ: <i>${escapeHtml(description)}</i>).\n\n` +
+                `Обычно так бывает, если:\n` +
+                `• id неверный (лишняя или пропущенная цифра);\n` +
+                `• пользователь запускал <b>другого</b> бота (например, DEV-версию), а не этого;\n` +
+                `• пользователь заблокировал бота.\n\n` +
+                `👉 Попросите его открыть этого бота и отправить любое сообщение — после этого команда сработает.`
+        };
     }
 }
 
@@ -180,8 +219,8 @@ async function cmdPremium(bot: TelegramBot, chatId: string, ref?: string, daysAr
         return reply(bot, chatId, 'Формат: /premium &lt;id | @username&gt; &lt;дней&gt;\nНапример: /premium 123456789 30');
     }
 
-    const u = await findOrCreateFromTelegram(bot, ref);
-    if (!u) return reply(bot, chatId, NOT_FOUND_HINT);
+    const { user: u, reason } = await findOrCreateFromTelegram(bot, ref);
+    if (!u) return reply(bot, chatId, `❌ Пользователь не найден.\n\n${reason || ''}`);
 
     // Продлеваем от текущей даты окончания, если Premium ещё активен
     const base = premiumActive(u) ? u.premiumUntil! : new Date();
@@ -234,10 +273,144 @@ async function cmdBan(bot: TelegramBot, chatId: string, ref: string | undefined,
         : `✅ ${userLabel(u)} разблокирован.`);
 }
 
+const BROADCAST_HELP = `📣 <b>Как сделать рассылку</b>
+
+Первая строка — команда и параметры, со второй строки — текст (можно с жирным, курсивом и ссылками):
+
+<code>/broadcast inactive 7 at 12:00 app
+Привет! Мы добавили новые голоса 🎙 Заходи попрактиковаться!</code>
+
+<b>Кому:</b> all — всем (по умолчанию) · free — без Premium · premium — с Premium · inactive 7 — не заходили 7+ дней
+<b>Когда:</b> сразу (по умолчанию) · at 12:00 · at 10.12 12:00 · in 2h · in 30m (время — ваше местное)
+<b>app</b> — добавить кнопку «📚 Открыть приложение»
+
+Перед отправкой бот покажет предпросмотр и попросит подтвердить.`;
+
+const STATUS_RU: Record<string, string> = {
+    DRAFT: '📝 черновик', SCHEDULED: '⏰ запланирована', SENDING: '📤 отправляется',
+    DONE: '✅ отправлена', CANCELLED: '❌ отменена'
+};
+
+async function adminTimezone(chatId: string): Promise<string> {
+    const admin = await prisma.user.findUnique({ where: { id: chatId }, select: { timezone: true } });
+    return admin?.timezone || 'UTC';
+}
+
+function fmtInTz(d: Date, tz: string): string {
+    return d.toLocaleString('ru-RU', { timeZone: tz, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+async function cmdBroadcast(bot: TelegramBot, chatId: string, msg: TelegramBot.Message) {
+    const full = msg.text || '';
+    const newline = full.indexOf('\n');
+    const body = newline === -1 ? '' : full.slice(newline + 1);
+    if (!body.trim()) return reply(bot, chatId, BROADCAST_HELP);
+    if (body.length > 4000) return reply(bot, chatId, '⚠️ Текст слишком длинный: максимум 4000 символов.');
+
+    const firstLine = full.slice(0, newline).replace(/^\/broadcast(@\w+)?/i, '');
+    const tz = await adminTimezone(chatId);
+    const opts = parseBroadcastOptions(firstLine, tz);
+    if (opts.error) return reply(bot, chatId, `⚠️ ${escapeHtml(opts.error)}\n\nПодробнее: /broadcast`);
+
+    // Переносим форматирование текста (жирный, ссылки…) — смещения считаем от начала текста
+    const bodyStart = newline + 1;
+    const entities = (msg.entities || [])
+        .filter(e => e.offset >= bodyStart && e.type !== 'bot_command')
+        .map(e => ({ ...e, offset: e.offset - bodyStart }));
+
+    const broadcast = await prisma.broadcast.create({
+        data: {
+            adminId: chatId,
+            text: body,
+            entities: entities.length ? (entities as any) : undefined,
+            segment: opts.segment,
+            withAppButton: opts.withAppButton,
+            scheduledAt: opts.scheduledAt
+        }
+    });
+    const recipients = await countRecipients(opts.segment);
+
+    // Предпросмотр — ровно так, как увидят пользователи
+    await reply(bot, chatId, '👀 <b>Предпросмотр:</b>');
+    await sendBroadcastMessage(bot, chatId, broadcast);
+
+    const isNow = opts.scheduledAt.getTime() - Date.now() < 60_000;
+    await bot.sendMessage(chatId,
+        `👥 Получатели: <b>${recipients}</b> (${describeSegment(opts.segment)})\n` +
+        `🕒 Отправка: <b>${isNow ? 'сразу после подтверждения' : fmtInTz(opts.scheduledAt, tz) + ` (${escapeHtml(tz)})`}</b>`,
+        {
+            parse_mode: 'HTML',
+            reply_markup: {
+                inline_keyboard: [[
+                    { text: isNow ? '✅ Отправить' : '✅ Запланировать', callback_data: `bc_confirm_${broadcast.id}` },
+                    { text: '❌ Отмена', callback_data: `bc_cancel_${broadcast.id}` }
+                ]]
+            }
+        });
+}
+
+async function cmdBroadcasts(bot: TelegramBot, chatId: string) {
+    const tz = await adminTimezone(chatId);
+    const list = await prisma.broadcast.findMany({
+        where: { status: { not: 'DRAFT' } },
+        orderBy: { createdAt: 'desc' },
+        take: 5
+    });
+    if (list.length === 0) return reply(bot, chatId, 'Рассылок пока не было. Как сделать: /broadcast');
+
+    const lines = list.map(b => {
+        const preview = escapeHtml(b.text.replace(/\s+/g, ' ').slice(0, 50));
+        const stats = b.status === 'DONE' || b.status === 'SENDING'
+            ? ` · ✅ ${b.sent} ⛔ ${b.blocked}${b.failed ? ` ⚠️ ${b.failed}` : ''}${b.status === 'SENDING' ? ` из ${b.total}` : ''}`
+            : '';
+        return `${STATUS_RU[b.status] || b.status} · ${fmtInTz(b.scheduledAt, tz)} · ${describeSegment(b.segment)}${stats}\n<i>${preview}${b.text.length > 50 ? '…' : ''}</i>`;
+    });
+
+    const cancellable = list.filter(b => b.status === 'SCHEDULED' || b.status === 'SENDING');
+    await bot.sendMessage(chatId, `📣 <b>Последние рассылки</b>\n\n${lines.join('\n\n')}`, {
+        parse_mode: 'HTML',
+        reply_markup: cancellable.length
+            ? { inline_keyboard: cancellable.map(b => [{ text: `❌ Отменить: ${b.text.slice(0, 25)}`, callback_data: `bc_cancel_${b.id}` }]) }
+            : undefined
+    } as any);
+}
+
+/** Кнопки «Отправить / Отмена» под предпросмотром рассылки. */
+export async function handleBroadcastCallback(bot: TelegramBot, query: TelegramBot.CallbackQuery, action: string, chatId: string, messageId: number) {
+    if (!isAdmin(chatId)) return bot.answerCallbackQuery(query.id);
+
+    const [, op, id] = action.match(/^bc_(confirm|cancel)_(.+)$/) || [];
+    const b = id ? await prisma.broadcast.findUnique({ where: { id } }) : null;
+    if (!b) return bot.answerCallbackQuery(query.id, { text: 'Рассылка не найдена' });
+
+    if (op === 'confirm') {
+        if (b.status !== 'DRAFT') return bot.answerCallbackQuery(query.id, { text: 'Уже подтверждена или отменена' });
+        await prisma.broadcast.update({ where: { id: b.id }, data: { status: 'SCHEDULED' } });
+        const tz = await adminTimezone(chatId);
+        const isNow = b.scheduledAt.getTime() - Date.now() < 60_000;
+        await bot.editMessageText(isNow
+            ? '📤 Рассылка запущена — начнётся в течение минуты. Отчёт пришлю по завершении. Статус: /broadcasts'
+            : `⏰ Рассылка запланирована на ${fmtInTz(b.scheduledAt, tz)}. Отменить можно в /broadcasts`,
+            { chat_id: chatId, message_id: messageId });
+        console.log(`🛠 Admin ${chatId}: broadcast ${b.id} confirmed (${b.segment}, at ${b.scheduledAt.toISOString()})`);
+        return bot.answerCallbackQuery(query.id, { text: 'Готово' });
+    }
+
+    if (b.status === 'DONE' || b.status === 'CANCELLED') {
+        return bot.answerCallbackQuery(query.id, { text: 'Эта рассылка уже завершена' });
+    }
+    await prisma.broadcast.update({ where: { id: b.id }, data: { status: 'CANCELLED', finishedAt: new Date() } });
+    await bot.editMessageText(
+        b.status === 'SENDING' ? `❌ Рассылка остановлена. Успели получить: ${b.sent}.` : '❌ Рассылка отменена.',
+        { chat_id: chatId, message_id: messageId }).catch(() => {});
+    console.log(`🛠 Admin ${chatId}: broadcast ${b.id} cancelled`);
+    return bot.answerCallbackQuery(query.id, { text: 'Отменено' });
+}
+
 /** Возвращает true, если сообщение было админ-командой и обработано. */
 export async function handleAdminCommand(bot: TelegramBot, msg: TelegramBot.Message): Promise<boolean> {
     const chatId = msg.chat.id.toString();
-    const match = msg.text?.match(/^\/(stats|users|user|premium|revoke|ban|unban|admin)(?:@\w+)?(?:\s+(.*))?$/s);
+    const match = msg.text?.match(/^\/(stats|users|user|premium|revoke|ban|unban|admin|broadcasts|broadcast)(?:@\w+)?(?:\s+(.*))?$/s);
     if (!match) return false;
     if (!isAdmin(chatId)) return true; // для остальных — молча игнорируем
 
@@ -253,6 +426,8 @@ export async function handleAdminCommand(bot: TelegramBot, msg: TelegramBot.Mess
             case 'revoke': await cmdRevoke(bot, chatId, args[0]); break;
             case 'ban': await cmdBan(bot, chatId, args[0], true); break;
             case 'unban': await cmdBan(bot, chatId, args[0], false); break;
+            case 'broadcast': await cmdBroadcast(bot, chatId, msg); break;
+            case 'broadcasts': await cmdBroadcasts(bot, chatId); break;
             default: await reply(bot, chatId, ADMIN_HELP);
         }
     } catch (e: any) {
