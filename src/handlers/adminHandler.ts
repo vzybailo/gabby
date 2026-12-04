@@ -28,6 +28,7 @@ const ADMIN_HELP = `🛠 <b>Админ-команды</b>
 
 /stats — общая статистика
 /users [N] — последние N пользователей (по умолчанию 10)
+/users &lt;текст&gt; — поиск по части @username
 /user &lt;id | @username&gt; — карточка пользователя
 /premium &lt;id | @username&gt; &lt;дней&gt; — выдать или продлить Premium
 /revoke &lt;id | @username&gt; — снять Premium
@@ -55,15 +56,40 @@ function userLabel(u: { id: string; username: string | null }): string {
     return u.username ? `@${escapeHtml(u.username)} (<code>${u.id}</code>)` : `<code>${u.id}</code>`;
 }
 
-/** Ищет пользователя по числовому id или @username. */
+/** Ищет пользователя по числовому id или @username (также принимает ссылку t.me/username). */
 async function findUser(ref: string | undefined) {
     if (!ref) return null;
-    const clean = ref.trim();
+    const clean = ref.trim().replace(/^https?:\/\/t\.me\//i, '');
     if (/^\d+$/.test(clean)) return prisma.user.findUnique({ where: { id: clean } });
     const username = clean.replace(/^@/, '');
     if (!username) return null;
     return prisma.user.findFirst({ where: { username: { equals: username, mode: 'insensitive' } } });
 }
+
+/**
+ * Пользователь запускал бота, но записи в базе нет (например, /start упал при ошибке сервера).
+ * Если Telegram знает этот чат по id — создаём запись, чтобы можно было выдать Premium.
+ */
+async function findOrCreateFromTelegram(bot: TelegramBot, ref: string | undefined) {
+    const existing = await findUser(ref);
+    if (existing || !ref || !/^\d+$/.test(ref.trim())) return existing;
+
+    try {
+        const chat = await bot.getChat(ref.trim());
+        if (chat.type !== 'private') return null;
+        return await prisma.user.create({ data: { id: String(chat.id), username: chat.username || null } });
+    } catch {
+        return null; // такого чата нет или пользователь не запускал бота
+    }
+}
+
+const NOT_FOUND_HINT = `Пользователь не найден.
+
+Возможные причины:
+• у него нет @username в Telegram или он его сменил — ищите по <b>числовому id</b>;
+• он ещё ни разу не писал боту после обновления (username сохраняется при сообщениях и /start).
+
+Числовой id есть в /users. Если пользователь запускал бота, /premium по id найдёт его даже без записи в базе.`;
 
 async function reply(bot: TelegramBot, chatId: string, text: string) {
     await bot.sendMessage(chatId, text, { parse_mode: 'HTML', disable_web_page_preview: true } as any);
@@ -98,9 +124,15 @@ async function cmdStats(bot: TelegramBot, chatId: string) {
 }
 
 async function cmdUsers(bot: TelegramBot, chatId: string, arg?: string) {
-    const take = Math.min(Math.max(Number(arg) || 10, 1), 30);
-    const users = await prisma.user.findMany({ orderBy: { createdAt: 'desc' }, take });
-    if (users.length === 0) return reply(bot, chatId, 'Пользователей пока нет.');
+    // /users 20 — последние 20; /users ann — поиск по части username
+    const search = arg && !/^\d+$/.test(arg) ? arg.replace(/^@/, '') : '';
+    const take = search ? 30 : Math.min(Math.max(Number(arg) || 10, 1), 30);
+    const users = await prisma.user.findMany({
+        where: search ? { username: { contains: search, mode: 'insensitive' } } : {},
+        orderBy: { createdAt: 'desc' },
+        take
+    });
+    if (users.length === 0) return reply(bot, chatId, search ? `Никого с «${escapeHtml(search)}» в username.` : 'Пользователей пока нет.');
 
     const lines = users.map(u => {
         const marks = [
@@ -110,12 +142,13 @@ async function cmdUsers(bot: TelegramBot, chatId: string, arg?: string) {
         return `• ${userLabel(u)} · ${u.level || '—'} · с ${fmtDate(u.createdAt)}${marks ? ` · ${marks}` : ''}`;
     });
 
-    await reply(bot, chatId, `👥 <b>Последние ${users.length}</b>\n\n${lines.join('\n')}\n\nПодробнее: /user &lt;id&gt;`);
+    const title = search ? `Найдено: ${users.length}` : `Последние ${users.length}`;
+    await reply(bot, chatId, `👥 <b>${title}</b>\n\n${lines.join('\n')}\n\nПодробнее: /user &lt;id&gt;`);
 }
 
 async function cmdUser(bot: TelegramBot, chatId: string, ref?: string) {
     const u = await findUser(ref);
-    if (!u) return reply(bot, chatId, `Пользователь не найден. Формат: /user &lt;id | @username&gt;`);
+    if (!u) return reply(bot, chatId, NOT_FOUND_HINT);
 
     const [words, learned, messages, lastPayment] = await Promise.all([
         prisma.vocabularyItem.count({ where: { userId: u.id } }),
@@ -147,8 +180,8 @@ async function cmdPremium(bot: TelegramBot, chatId: string, ref?: string, daysAr
         return reply(bot, chatId, 'Формат: /premium &lt;id | @username&gt; &lt;дней&gt;\nНапример: /premium 123456789 30');
     }
 
-    const u = await findUser(ref);
-    if (!u) return reply(bot, chatId, 'Пользователь не найден.');
+    const u = await findOrCreateFromTelegram(bot, ref);
+    if (!u) return reply(bot, chatId, NOT_FOUND_HINT);
 
     // Продлеваем от текущей даты окончания, если Premium ещё активен
     const base = premiumActive(u) ? u.premiumUntil! : new Date();
@@ -182,7 +215,7 @@ async function cmdPremium(bot: TelegramBot, chatId: string, ref?: string, daysAr
 
 async function cmdRevoke(bot: TelegramBot, chatId: string, ref?: string) {
     const u = await findUser(ref);
-    if (!u) return reply(bot, chatId, 'Пользователь не найден. Формат: /revoke &lt;id | @username&gt;');
+    if (!u) return reply(bot, chatId, NOT_FOUND_HINT);
 
     await prisma.user.update({ where: { id: u.id }, data: { isPremium: false, premiumUntil: new Date() } });
     console.log(`🛠 Admin ${chatId}: premium revoked for ${u.id}`);
@@ -191,7 +224,7 @@ async function cmdRevoke(bot: TelegramBot, chatId: string, ref?: string) {
 
 async function cmdBan(bot: TelegramBot, chatId: string, ref: string | undefined, banned: boolean) {
     const u = await findUser(ref);
-    if (!u) return reply(bot, chatId, `Пользователь не найден. Формат: /${banned ? 'ban' : 'unban'} &lt;id | @username&gt;`);
+    if (!u) return reply(bot, chatId, NOT_FOUND_HINT);
     if (banned && isAdmin(u.id)) return reply(bot, chatId, 'Нельзя заблокировать администратора.');
 
     await prisma.user.update({ where: { id: u.id }, data: { isBanned: banned } });
